@@ -1,7 +1,3 @@
-// PruebasReglas.sc  –  Worksheet de IntelliJ (Scala 3.3.x)
-// PFR-01, Parte 1: reglas de limpieza y validación para pi_movies_complete.csv
-// Las funciones son puras: sin println, sin var y sin estado externo.
-
 import java.time.LocalDate
 import scala.util.{Failure, Success, Try}
 
