@@ -1,42 +1,61 @@
 # PFR-01 – Parte 1: Reglas de limpieza y validación
 
-Dataset: `pi_movies_complete.csv` (separador `;`, 28 columnas, 3497 registros leídos).
-Lenguaje: Scala 3.3.x (compilado y probado con 3.3.4: 37 pruebas, 0 fallas). Entorno: Scala 3.3.8, sbt 1.12.15, JDK Temurin, IntelliJ IDEA.
+Dataset: `pi_movies_complete.csv` (separador `;`, 28 columnas). El archivo tiene 3,499 líneas de datos; un lector CSV que respeta las comillas lo lee como **3,497 filas**, porque 2 overviews (ids 110671 y 2805) contienen un salto de línea entre comillas. De esas 3,497 filas, **3,480 están completas** (28 columnas) y **17 son líneas de 7 registros partidos** (cada uno quedó en 2 o 3 líneas).
+Lenguaje: Scala 3.3.x (compilado y probado con 3.3.4: 49 pruebas, 0 fallas). Entorno: Scala 3.3.8, sbt 1.12.15, JDK Temurin, IntelliJ IDEA.
 
 > No abrir el archivo completo en Excel: algunas celdas superan el límite de caracteres y se cortan, lo que daría problemas falsos.
 
-## 1. Problemas de calidad identificados (insumo para BD-03, Tabla 7)
+## 1. Problemas de calidad (BD-03, Tabla 7)
 
-Se revisó el archivo columna por columna: vacíos, ceros que significan dato faltante, formatos de fecha y números, valores fuera de rango, textos cortados e ids repetidos. Los ids de ejemplo son registros reales.
+### 1.1 Problemas identificados por el equipo
+
+Las cifras son aproximadas y se contrastaron con el CSV. Se calcularon sobre las 3,497 filas (por eso los porcentajes usan 3,497 como base). En el problema 5, las filas con `adult` distinto de True/False son 10: las 10 líneas sueltas de los registros partidos. Donde el resultado cambia según se incluyan o no las 17 líneas partidas, se indica también el valor en las 3,480 filas completas:
+
+| Dato | Todas las filas (3,497) | Solo filas completas (3,480) |
+|---|---|---|
+| `belongs_to_collection` vacío | 3,085 | 3,075 |
+| `homepage` vacío | 2,941 | 2,929 |
+| `tagline` vacío | 1,885 | 1,868 |
+| `cast` vacío o ausente | 189 | 172 |
+
+| N.º | Atributo | Tipo de problema | Ejemplo | N.º aprox. de registros | Tratamiento propuesto | Función |
+|---|---|---|---|---|---|---|
+| 1 | belongs_to_collection | Alta proporción de valores vacíos/nulos | `[]`, `""`, `None` | 3,085 (88.2%) | Validar con `Option`; `[]` o `""` se mapean a `None` | `textoOpcional` |
+| 2 | ratings | Violación de la 1FN | `[{"userId":68664,"rating":2.5,"timestamp":...}, ...]` | 3,480 (99.5% de filas con datos) | `flatMap`: 1 fila del CSV se transforma en N filas de calificaciones | `aplanarRatings`, `aplanarTodas` |
+| 3 | cast / crew | Nulos anidados dentro del JSON | `"profile_path": None`, `"gender": 0` | `cast`: ~189 registros son `[]`/`None` o no existen (172 en filas completas); `crew`: 42 vacíos en filas completas; muchos objetos con campos faltantes | Filtrar objetos sin `id` válido y usar `"desconocido"` si falta el nombre | `extraerPersonas` |
+| 4 | homepage / tagline | Datos faltantes masivos | `""` | homepage: 2,941 (84.1%); tagline: 1,885 (53.9%) | No es un error: `None` y no fallar | `textoOpcional` |
+| 5 | adult (y otras) | Desplazamiento de columnas | `True`, `False`, `A mansion perched on a Cycladic rock.` | 10 registros | Si `adult` no es `True` o `False`, fila corrupta (`Either`) | `validarAdult`, `validarFila` |
+
+### 1.2 Problemas adicionales encontrados al revisar el dataset
+
+Ids de ejemplo verificados contra el CSV.
 
 | Columna | Problema | Ejemplo real (id) | Tratamiento propuesto | Función |
 |---|---|---|---|---|
 | Todas | Espacios de relleno (el `id` ocupa un campo de 100 caracteres) | 100 | `trim` en cada campo | `limpiarEspacios` |
-| id | Ids no numéricos (fila desalineada) | 108869, 109516, 117680 | Rechazar con `Left` | `validarId` |
+| id | Ids no numéricos: 7 registros partidos en 2 o 3 líneas (17 líneas en total); en la columna `id` de la segunda línea aparece una fecha | `1963-07-31`, `2012-06-12`, `1986-04-27` (registros 108869, 109516, 117680) | Rechazar con `Left` | `validarId`, `validarFila` |
 | id | Ids repetidos: 78 filas duplicadas (62 ids distintos) | 102051, 103851, 104041 | Conservar la primera aparición | `eliminarDuplicados` |
-| budget / revenue | 0 o vacío = dato faltante (2638 y 2685 filas); valores menores a 1000 sospechosos | 100010, 100017; 114922 (250), 106417 | `None` si es menor a 1000 | `limpiarMonto` |
-| runtime | 0 (104), vacío (16) y fuera de rango (más de 300 min) | 100287, 101352; 100490 (360), 138394 (464) | `Left` si está fuera de 1 a 300 | `validarRuntime` |
-| vote_average | 0 cuando no hay votos (257 filas) | 100287, 101281, 101289 | `None` si `vote_count` = 0 | `limpiarPromedioVotos` |
-| release_date | Vacía o con formato incorrecto (13 casos) | 118013, 124504, 139909 | `Try` de `LocalDate.parse` | `parsearFecha` |
-| imdb_id | Vacío o con formato inválido | 118013 | Regex `tt` + 7 u 8 dígitos | `validarImdbId` |
-| original_language | Vacío o sin código de 2 letras | 144410 | `None` si no cumple `[a-z]{2}` | `limpiarIdioma` |
-| status | Texto cortado ("Post Pro", "In Produ") y vacíos (12) | 106136, 138122; vacío: 103751 | Reparar al valor completo o `None` | `normalizarStatus` |
-| overview | Vacío (75) y texto cortado en 747 caracteres (156 filas) | 101352, 103301; 100272, 100830 | `Left` si está vacío o truncado | `validarOverview` |
-| genres, production_*, spoken_languages, belongs_to_collection, cast, crew (JSON) | JSON cortado a mitad de objeto y comillas simples estilo Python | 100089, 101006, 105833, 105077, 100042 | Verificar estructura completa | `estructuraCompleta` |
-| genres, production_companies, spoken_languages, cast (JSON) | Extraer los `name` solo si el JSON está completo | 100089 (cortado) | `Try`: `Failure` si está cortado | `extraerNombres` |
-| ratings (JSON) | Lista o un solo objeto suelto (503 filas); rating fuera de 0.5 a 5.0 | 100183, 100257, 100490 | Unificar a lista y validar rango | `normalizarRatings` |
-| Fila completa | Registro partido en dos líneas: cantidad de columnas incorrecta | 108869, 109516, 117680 | `Left` y apartar la fila | `validarFila` |
+| budget / revenue | 0 o vacío = dato faltante (budget 2638 filas, revenue 2685); valores menores a 1000 sospechosos (11 en budget y 12 en revenue) | 100010, 100017; budget 250 (114922); revenue 15 (106417) | `None` si es menor a 1000 | `limpiarMonto` |
+| runtime | 0 (104 filas), vacío (9 filas completas; 16 contando las 7 líneas cortadas) y más de 300 min (10 filas) | 100287, 101352; 100490 (360), 138394 (464) | `Left` si está fuera de 1 a 300 | `validarRuntime` |
+| vote_average | 0 en 257 filas: 246 sin votos y 11 con un solo voto | 100287, 101281, 101289 (sin votos); 111570 (1 voto) | `None` si `vote_count` = 0 (las 11 filas con un voto conservan el 0.0) | `limpiarPromedioVotos` |
+| release_date | Vacía: 6 filas completas (13 contando las 7 líneas cortadas); no hay fechas con formato incorrecto | 118013, 126140, 139909 | `Try` de `LocalDate.parse` | `parsearFecha` |
+| imdb_id | Vacío (1 fila) | 118013 | Regex `tt` + 7 u 8 dígitos | `validarImdbId` |
+| original_language | Vacío (1 fila) | 144410 | `None` si no cumple `[a-z]{2}` | `limpiarIdioma` |
+| status | Texto cortado: "Post Pro" (5), "In Produ" (1); vacíos (5 filas completas; 12 contando las 7 líneas cortadas) | 106136, 138122; vacío: 103751 | Reparar al valor completo o `None` | `normalizarStatus` |
+| overview | Vacío (75 filas) y cortado: 138 filas miden exactamente 747 caracteres (156 con 740 o más) | 101352, 103301; 100272, 100830 | `Left` si está vacío o truncado | `validarOverview` |
+| genres, production_*, spoken_languages, belongs_to_collection, cast, crew, keywords | JSON cortado a mitad de objeto (29, 1, 35, 43, 73, 37, 3 y 1 filas respectivamente) y comillas simples estilo Python | 100089 (genres), 101006 (production_countries), 105833 (spoken_languages), 105077 (belongs_to_collection), 100042 (cast) | Verificar estructura completa antes de leer | `estructuraCompleta`, `extraerNombres` |
+| ratings | Una lista o un solo objeto suelto (503 filas); ausentes en las 7 líneas cortadas (0 vacíos en filas completas) | 100183, 100257, 100490 | Unificar y validar rango 0.5 a 5.0 | `normalizarRatings` |
 
 ## 2. Funciones de limpieza y validación
 
-15 funciones, cada una para un problema distinto, todas puras (sin `println`, sin `var` y sin estado externo; las expresiones regulares y constantes se definen dentro de cada función).
+19 funciones (más `aplanarTodas`, auxiliar), cada una para un problema distinto, todas puras: sin `println`, sin `var` y sin estado externo. Las expresiones regulares y constantes se definen dentro de cada función.
 
 | Tipo usado | Funciones |
 |---|---|
-| `Option` | `limpiarMonto`, `limpiarPromedioVotos`, `limpiarIdioma`, `normalizarStatus` |
-| `Either` | `validarId`, `validarRuntime`, `validarImdbId`, `validarOverview`, `normalizarRatings`, `validarFila` |
-| `Try` | `parsearFecha`, `extraerNombres` |
-| Columnas JSON | `estructuraCompleta`, `extraerNombres`, `normalizarRatings` |
+| `Option` | `limpiarMonto`, `limpiarPromedioVotos`, `limpiarIdioma`, `normalizarStatus`, `textoOpcional` |
+| `Either` | `validarId`, `validarRuntime`, `validarImdbId`, `validarOverview`, `normalizarRatings`, `validarFila`, `validarAdult`, `aplanarRatings` |
+| `Try` | `parsearFecha`, `extraerNombres`, `extraerPersonas` |
+| Columnas JSON | `estructuraCompleta`, `extraerNombres`, `normalizarRatings`, `aplanarRatings`, `extraerPersonas` |
 
 ### `ReglasLimpieza.scala`
 
@@ -228,6 +247,81 @@ object ReglasLimpieza {
         case None     => Left("fila sin columna id")
         case Some(id) => validarId(id).map(_ => campos.map(limpiarEspacios))
       }
+
+  // ---------------------------------------------------------------------------
+  // R16. belongs_to_collection / homepage / tagline: vacíos masivos (Option).
+  // "", "[]" o "None" significan "sin dato": se mapean a None y no es un error.
+  // ---------------------------------------------------------------------------
+  def textoOpcional(texto: String): Option[String] =
+    Some(limpiarEspacios(texto)).filterNot(valor => Set("", "[]", "None").contains(valor))
+
+  // ---------------------------------------------------------------------------
+  // R17. adult: solo "True" o "False"; cualquier otro texto indica desplazamiento
+  // de columnas y la fila se marca como corrupta (Either)
+  // ---------------------------------------------------------------------------
+  def validarAdult(texto: String): Either[String, Boolean] =
+    limpiarEspacios(texto) match {
+      case "True"  => Right(true)
+      case "False" => Right(false)
+      case otro    => Left(s"adult inválido (posible desplazamiento de columnas): '${otro.take(30)}'")
+    }
+
+  // ---------------------------------------------------------------------------
+  // R18. ratings (1FN): una fila con N calificaciones se convierte en N filas.
+  // Usa flatMap para que cada objeto del JSON sea una fila de la tabla de calificaciones.
+  // ---------------------------------------------------------------------------
+  case class Calificacion(idPelicula: Long, userId: Long, rating: Double, timestamp: Long)
+
+  def aplanarRatings(idPelicula: String, json: String): Either[String, List[Calificacion]] = {
+    val limpio = limpiarEspacios(json)
+    if (limpio.isEmpty) Left("ratings vacío")
+    else if (!estructuraCompleta(limpio)) Left("ratings cortado o mal formado")
+    else
+      validarId(idPelicula).map { idPeli =>
+        def campo(objeto: String, nombre: String): Option[String] =
+          ("\"" + nombre + "\"\\s*:\\s*([0-9.]+)").r.findFirstMatchIn(objeto).map(_.group(1))
+        """\{[^{}]*\}""".r.findAllIn(limpio).toList.flatMap { objeto =>
+          for {
+            usuario <- campo(objeto, "userId").flatMap(_.toLongOption)
+            nota    <- campo(objeto, "rating").flatMap(_.toDoubleOption)
+            tiempo  <- campo(objeto, "timestamp").flatMap(_.toLongOption)
+          } yield Calificacion(idPeli, usuario, nota, tiempo)
+        }
+      }
+  }
+
+  // Aplica aplanarRatings a varias filas (idPelicula, ratings) y junta todo en una sola lista
+  def aplanarTodas(filas: List[(String, String)]): List[Calificacion] =
+    filas.flatMap { case (id, json) => aplanarRatings(id, json).getOrElse(Nil) }
+
+  // ---------------------------------------------------------------------------
+  // R19. cast / crew: objetos con campos faltantes (profile_path None, gender 0, ...).
+  // Descarta los objetos sin id válido y usa "desconocido" si falta el nombre (Try)
+  // ---------------------------------------------------------------------------
+  case class Persona(id: Long, nombre: String)
+
+  def extraerPersonas(json: String): Try[List[Persona]] = {
+    val limpio = limpiarEspacios(json)
+    if (!estructuraCompleta(limpio))
+      Failure(new IllegalArgumentException("JSON vacío, cortado o mal formado"))
+    else {
+      val idRx     = """'id'\s*:\s*(\d+)""".r
+      val nombreRx = """'name'\s*:\s*(?:'([^']*)'|"([^"]*)")""".r
+      Success(
+        """\{[^{}]*\}""".r.findAllIn(limpio).toList.flatMap { objeto =>
+          idRx.findFirstMatchIn(objeto).flatMap(m => m.group(1).toLongOption).map { id =>
+            val nombre = nombreRx
+              .findFirstMatchIn(objeto)
+              .flatMap(m => Option(m.group(1)).orElse(Option(m.group(2))))
+              .map(_.trim)
+              .filter(_.nonEmpty)
+              .getOrElse("desconocido")
+            Persona(id, nombre)
+          }
+        }
+      )
+    }
+  }
 }
 ```
 
@@ -357,7 +451,26 @@ object PruebasReglas {
       ("R14 inválida normalizarRatings(id 108869, vacío)", normalizarRatings("""""").isLeft),
       // R15
       ("R15 válida   validarFila(película 173341, 28 columnas)", validarFila(filaValida, 28).isRight),
-      ("R15 inválida validarFila(registro partido, película 108869)", validarFila(filaPartida, 28).isLeft)
+      ("R15 inválida validarFila(registro partido, película 108869)", validarFila(filaPartida, 28).isLeft),
+      // R16
+      ("R16 válida   textoOpcional(belongs_to_collection id 100042)", textoOpcional("""{'id': 96665, 'name': 'Dumb and Dumber Collection', 'poster_path': '/fdB86tl7SKIBWZzm0CbrYjOdE1K.jpg', 'backdrop_path': '/saUnj5K6buVafDfLfTozDH2eqdC.jpg'}""") == Some("""{'id': 96665, 'name': 'Dumb and Dumber Collection', 'poster_path': '/fdB86tl7SKIBWZzm0CbrYjOdE1K.jpg', 'backdrop_path': '/saUnj5K6buVafDfLfTozDH2eqdC.jpg'}""")),
+      ("R16 válida   textoOpcional(homepage id 100)", textoOpcional("""http://www.universalstudiosentertainment.com/lock-stock""") == Some("""http://www.universalstudiosentertainment.com/lock-stock""")),
+      ("R16 inválida textoOpcional(belongs_to_collection id 100, vacío)", textoOpcional("""""").isEmpty),
+      ("R16 inválida textoOpcional(tagline id 100017, vacío)", textoOpcional("""""").isEmpty),
+      // R17
+      ("R17 válida   validarAdult(id 100, False)", validarAdult("""False""") == Right(false)),
+      ("R17 válida   validarAdult(id 169158, True)", validarAdult("""True""") == Right(true)),
+      ("R17 inválida validarAdult(registro partido, película 108869)", validarAdult("""It turns out that Julian pulled off a real estate scam and took off with the money. Carrie is obsessed with her brother. Her jealousy of Lily pushes her to discover the shady land deal for herself and she does everything she can to wreck their marriage.""").isLeft),
+      // R18
+      ("R18 válida   aplanarRatings(id 110447, 2 calificaciones)",
+        aplanarRatings("""110447""", """[{"userId":741,"rating":4.0,"timestamp":1397236262},{"userId":45811,"rating":3.5,"timestamp":1455251735}]""") == Right(List(Calificacion(110447L, 741L, 4.0, 1397236262L), Calificacion(110447L, 45811L, 3.5, 1455251735L))) ),
+      ("R18 válida   aplanarTodas(ids 110447 y 108869) junta las filas válidas",
+        aplanarTodas(List(("""110447""", """[{"userId":741,"rating":4.0,"timestamp":1397236262},{"userId":45811,"rating":3.5,"timestamp":1455251735}]"""), ("""108869""", """"""))).length == 2),
+      ("R18 inválida aplanarRatings(id 108869, vacío)", aplanarRatings("""108869""", """""").isLeft),
+      // R19
+      ("R19 válida   extraerPersonas(cast id 173433, profile_path None y gender 0)",
+        extraerPersonas("""[{'cast_id': 1, 'character': '', 'credit_id': '52fe4d32c3a36847f82540a1', 'gender': 0, 'id': 1156681, 'name': 'Jack Beers', 'order': 0, 'profile_path': None}]""").toOption == Some(List(Persona(1156681L, "Jack Beers")))),
+      ("R19 inválida extraerPersonas(cast id 108869, vacío)", extraerPersonas("""""").isFailure)
     )
 
     pruebas.foreach { case (nombre, ok) => println(s"${if (ok) "OK   " else "FALLA"} | $nombre") }
@@ -394,5 +507,5 @@ sbt "runMain PruebasReglas"
 Salida esperada (última línea):
 
 ```text
-Total: 37 pruebas, 0 fallas
+Total: 49 pruebas, 0 fallas
 ```
