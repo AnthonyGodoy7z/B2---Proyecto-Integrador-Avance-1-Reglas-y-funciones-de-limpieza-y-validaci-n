@@ -1,3 +1,4 @@
+# B2 - Proyecto Integrador Avance 1: Reglas y funciones de limpieza y validación
 # PFR-01 – Parte 1: Reglas de limpieza y validación
 
 Dataset: `pi_movies_complete.csv` (separador `;`, 28 columnas). El archivo tiene 3,499 líneas de datos; un lector CSV que respeta las comillas lo lee como **3,497 filas**, porque 2 overviews (ids 110671 y 2805) contienen un salto de línea entre comillas. De esas 3,497 filas, **3,480 están completas** (28 columnas) y **17 son líneas de 7 registros partidos** (cada uno quedó en 2 o 3 líneas).
